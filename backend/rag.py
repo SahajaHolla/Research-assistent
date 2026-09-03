@@ -57,10 +57,14 @@ def embed_texts(texts: List[str]) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # Confidence normalisation
 # ---------------------------------------------------------------------------
-def _normalize_confidence(raw_score: float) -> float:
-    """Map raw cosine similarity (typically 0.0-0.5 for all-MiniLM-L6-v2)
-    to an intuitive 0-1 confidence scale via a sigmoid."""
-    return 1.0 / (1.0 + math.exp(-12 * (raw_score - 0.15)))
+def _normalize_confidence(raw_score: float, ce_score: Optional[float] = None) -> float:
+    """Map raw cosine similarity and cross-encoder score to an intuitive 0-1 confidence scale."""
+    faiss_conf = 1.0 / (1.0 + math.exp(-16 * (raw_score - 0.10)))
+    if ce_score is not None:
+        # CrossEncoder MS-MARCO score: > 0 means relevant, > 2 means strong match
+        ce_conf = 1.0 / (1.0 + math.exp(-0.8 * ce_score))
+        return max(faiss_conf, ce_conf)
+    return faiss_conf
 
 
 # ---------------------------------------------------------------------------
@@ -219,10 +223,9 @@ def answer_question(store: VectorStore, question: str, history: list = None):
     Full pipeline: hybrid search -> rerank -> confidence check -> generate.
     Returns (answer, confidence, is_fallback, citations).
     """
-    # 1. FAISS similarity score for confidence rating
+    # 1. FAISS similarity score
     faiss_hits = store._faiss_search(question, top_k=1)
     raw_sim = faiss_hits[0][1] if faiss_hits else 0.0
-    norm_confidence = _normalize_confidence(raw_sim)
 
     # 2. Hybrid search (wide retrieval: FAISS + BM25 + RRF)
     candidates = store.search(question, top_k=settings.retrieval_top_k)
@@ -234,11 +237,17 @@ def answer_question(store: VectorStore, question: str, history: list = None):
         )
 
     # 3. Cross-encoder re-ranking (narrow to top_k)
+    ce_top_score = None
     try:
         reranked = rerank(question, candidates, top_k=settings.top_k)
+        if reranked:
+            ce_top_score = reranked[0][1]
     except Exception:
         # Fallback to un-reranked if cross-encoder fails
         reranked = candidates[:settings.top_k]
+
+    # 4. Compute confidence using FAISS similarity + Cross-Encoder re-rank score
+    norm_confidence = _normalize_confidence(raw_sim, ce_top_score)
 
     # 4. Confidence check against threshold
     if norm_confidence < settings.confidence_threshold:
@@ -290,14 +299,17 @@ def answer_all_documents(stores: Dict[str, VectorStore], question: str, history:
     if not all_candidates:
         return "I couldn't find any relevant content across the uploaded documents.", 0.0, True, []
 
-    norm_confidence = _normalize_confidence(max_sim)
-
     # Re-rank aggregated candidates across all documents
+    ce_top_score = None
     try:
         reranked = rerank(question, all_candidates, top_k=settings.top_k)
+        if reranked:
+            ce_top_score = reranked[0][1]
     except Exception:
         all_candidates.sort(key=lambda x: x[1], reverse=True)
         reranked = all_candidates[:settings.top_k]
+
+    norm_confidence = _normalize_confidence(max_sim, ce_top_score)
 
     if norm_confidence < settings.confidence_threshold:
         fallback = (
