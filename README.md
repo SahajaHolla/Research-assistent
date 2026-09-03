@@ -1,75 +1,126 @@
-# Research Paper Assistant — RAG System
+# Research Paper Assistant — Advanced RAG & Agentic System
 
-An end-to-end Retrieval-Augmented Generation (RAG) app that answers natural-language questions
-over uploaded PDF documents, with citations linking back to source pages, and a confidence-based
-fallback that flags low-confidence retrievals instead of hallucinating an answer.
+An end-to-end Retrieval-Augmented Generation (RAG) system built with **FastAPI**, **React (Vite)**, and **Google Gemini API**. It enables natural-language Q&A across uploaded research papers and PDFs, featuring **Hybrid Search (FAISS + BM25)**, **Cross-Encoder Re-ranking**, **Confidence-Based Fallback**, **Multi-Document Querying**, **Multi-Turn Chat Agent**, and an automated **RAG Benchmarking Suite**.
+
+---
 
 ## Architecture
 
 ```
-PDF upload
-   │
-   ▼
-Text extraction (pypdf) ──▶ Chunking (with overlap, page numbers preserved)
-   │
-   ▼
-Embedding (sentence-transformers) ──▶ FAISS vector index (persisted to disk)
-   │
-   ▼
-User query ──▶ embed query ──▶ top-k similarity search in FAISS
-   │
-   ▼
-Confidence check on top-k similarity scores
-   │
-   ├─ below threshold ──▶ return "not found in document" fallback (no LLM call)
-   │
-   └─ above threshold ──▶ retrieved chunks + query ──▶ LLM (Claude) ──▶ grounded answer
-                                                                          + page citations
+                       ┌───────────────────────┐
+                       │   PDF Upload (/upload)│
+                       └───────────┬───────────┘
+                                   │
+                                   ▼
+                       ┌───────────────────────┐
+                       │ Text Extraction (pypdf)│
+                       │ & Chunking w/ Overlap │
+                       └───────────┬───────────┘
+                                   │
+                 ┌─────────────────┴─────────────────┐
+                 ▼                                   ▼
+   ┌───────────────────────────┐       ┌───────────────────────────┐
+   │ FAISS Dense Vector Store  │       │     BM25 Keyword Index    │
+   │ (sentence-transformers)   │       │       (rank-bm25)         │
+   └─────────────┬─────────────┘       └─────────────┬─────────────┘
+                 │                                   │
+                 └─────────────────┬─────────────────┘
+                                   │
+                                   ▼
+                       ┌───────────────────────┐
+                       │ Reciprocal Rank Fusion│
+                       │     (RRF Hybrid K)    │
+                       └───────────┬───────────┘
+                                   │
+                                   ▼
+                       ┌───────────────────────┐
+                       │ Cross-Encoder Re-Rank │
+                       │    (ms-marco-MiniLM)  │
+                       └───────────┬───────────┘
+                                   │
+                                   ▼
+                       ┌───────────────────────┐
+                       │    Confidence Check   │
+                       └───────────┬───────────┘
+                                   │
+         ┌─────────────────────────┴─────────────────────────┐
+         │ Score < Threshold                                 │ Score >= Threshold
+         ▼                                                   ▼
+┌───────────────────────────────┐           ┌─────────────────────────────────┐
+│ Return Fallback Notice        │           │ Grounded Prompting + Context    │
+│ "Not found / Low confidence"  │           │  ──▶ LLM (Google Gemini API)    │
+│ (Zero LLM Hallucination)      │           │  ──▶ Answer with Page Citations │
+└───────────────────────────────┘           └─────────────────────────────────┘
 ```
 
-- **Backend:** FastAPI (`/upload`, `/query`, `/documents` endpoints)
-- **Embeddings:** `sentence-transformers` (`all-MiniLM-L6-v2` by default — runs locally, no API key needed)
-- **Vector store:** FAISS (in-memory index, persisted to `data/index/` between runs)
-- **Generation:** Anthropic Claude API (swap in any LLM by editing `backend/rag.py::generate_answer`)
-- **Frontend:** React (Vite) — upload a PDF, ask questions, see the answer with page citations and
-  a confidence indicator
+---
 
-## Why these choices (for your interview prep)
+## Key Features
 
-- **Chunking with overlap** — chunks of ~500 tokens with ~50 token overlap, so answers that span a
-  chunk boundary aren't lost. Page number is stored as metadata on every chunk for citation.
-- **FAISS over a full DB** — this project doesn't need multi-tenant metadata filtering, so a raw
-  in-memory FAISS index (flat L2) is faster and simpler than standing up ChromaDB. Swap-in point is
-  `backend/rag.py::VectorStore` if you want to compare against Chroma.
-- **Confidence fallback** — computed from the top-1 cosine similarity score of the retrieved chunk.
-  Below `CONFIDENCE_THRESHOLD` (default 0.35, tune in `.env`), the system returns a "not confident
-  enough to answer from this document" message instead of calling the LLM — this is what stops the
-  system from hallucinating on out-of-scope questions. This is the concrete mechanism behind your
-  resume's "confidence-based fallback... improving answer reliability" bullet — go tune this
-  threshold and measure the actual improvement on a small labeled test set so you have a real,
-  defensible number.
-- **Grounded prompting** — the system prompt (`backend/rag.py::SYSTEM_PROMPT`) explicitly instructs
-  the model to answer only from the provided context and say so when it can't.
+- **Hybrid Retrieval (FAISS + BM25)**: Combines dense vector semantic search (`sentence-transformers/all-MiniLM-L6-v2`) with sparse keyword matching (`rank-bm25`) using **Reciprocal Rank Fusion (RRF)** for optimal retrieval recall.
+- **Cross-Encoder Re-Ranking**: Re-scores and filters top candidates using `cross-encoder/ms-marco-MiniLM-L-6-v2` to prioritize exact contextual relevance before calling the LLM.
+- **Confidence-Based Fallback**: Computes normalized retrieval confidence scores. Queries below the configurable threshold (`CONFIDENCE_THRESHOLD=0.35`) bypass LLM generation and return a clear fallback message, preventing hallucinations on out-of-scope questions.
+- **Google Gemini Integration**: Powered by the official `google-genai` SDK using high-efficiency models such as `gemini-3.5-flash-lite` or `gemini-3.7-flash`.
+- **Multi-Document Search**: Supports querying individual PDFs (`/query`) or searching across your entire library of uploaded papers simultaneously (`/query-all`).
+- **Multi-Turn Chat Agent**: Interactive agent endpoint (`/chat`) that maintains conversation history while leveraging document retrieval tools.
+- **Automated RAG Benchmarking**: Built-in evaluation framework (`/benchmark` and `evaluator.py`) measuring **Groundedness**, **Answer Relevance**, and **Context Precision**.
 
-## Setup
+---
 
-### 1. Backend
+## Tech Stack
+
+- **Backend**: Python 3.10+, FastAPI, Uvicorn, PyPDF, FAISS-CPU, rank-bm25, Sentence-Transformers, `google-genai`, Pydantic
+- **Frontend**: React, Vite, TailwindCSS
+- **Deployment**: Docker & Docker Compose support
+
+---
+
+## Getting Started
+
+### Prerequisites
+- Python 3.10+
+- Node.js 18+
+- Google Gemini API key (Get a free key at [Google AI Studio](https://aistudio.google.com/apikey))
+
+---
+
+### Setup & Installation
+
+#### 1. Configure Environment Variables
+
+Copy `.env.example` to `.env` in the project root:
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` and add your Gemini API key:
+
+```env
+GEMINI_API_KEY=your_actual_gemini_api_key_here
+GEMINI_MODEL=gemini-3.5-flash-lite
+```
+
+#### 2. Backend Setup
 
 ```bash
 cd backend
 python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
+
+# On Linux/macOS:
+source venv/bin/activate
+# On Windows:
+venv\Scripts\activate
+
 pip install -r ../requirements.txt
-cp ../.env.example ../.env       # then add your ANTHROPIC_API_KEY
 uvicorn main:app --reload --port 8000
 ```
 
-The first run downloads the `all-MiniLM-L6-v2` embedding model (~90MB) from Hugging Face —
-needs internet access once, then it's cached locally.
+The FastAPI server will start at `http://localhost:8000`. API documentation is available at `http://localhost:8000/docs`.
 
-Get an Anthropic API key at https://console.anthropic.com if you don't have one.
+#### 3. Frontend Setup
 
-### 2. Frontend
+In a new terminal window:
 
 ```bash
 cd frontend
@@ -77,46 +128,63 @@ npm install
 npm run dev
 ```
 
-Opens on `http://localhost:5173`, talking to the backend on `http://localhost:8000`.
+Open your browser at `http://localhost:5173`.
 
-### 3. Try it
+---
 
-1. Upload a PDF (a research paper, your own resume, anything with text).
-2. Ask a question about its contents.
-3. You'll get an answer with the source page number(s), and a confidence score. Ask something
-   unrelated to the document to see the fallback trigger.
+### Running with Docker Compose
 
-## Project structure
+Alternatively, start both backend and frontend using Docker:
+
+```bash
+docker-compose up --build
+```
+
+---
+
+## API Reference
+
+| Endpoint | Method | Description |
+| :--- | :--- | :--- |
+| `/upload` | `POST` | Upload a PDF document and build FAISS + BM25 indices |
+| `/query` | `POST` | Query a specific document with grounded answer & page citations |
+| `/query-all` | `POST` | Query across all uploaded documents in the library |
+| `/chat` | `POST` | Multi-turn conversational endpoint with RAG context |
+| `/documents` | `GET` | List all uploaded documents and their metadata |
+| `/benchmark` | `POST` | Run automated RAG quality evaluation on test triplets |
+| `/health` | `GET` | Health check endpoint |
+
+---
+
+## Project Structure
 
 ```
 research-paper-assistant/
 ├── backend/
-│   ├── main.py        # FastAPI app + routes
-│   ├── ingest.py       # PDF text extraction + chunking
-│   ├── rag.py           # embeddings, FAISS store, retrieval, generation, confidence logic
-│   ├── config.py        # env-driven settings
-│   └── models.py        # Pydantic request/response schemas
+│   ├── agent.py          # Multi-turn chat agent runner
+│   ├── benchmark.py      # Batch benchmarking CLI & runner
+│   ├── bm25_store.py     # BM25 sparse keyword search index
+│   ├── config.py         # Settings & environment configuration
+│   ├── evaluator.py      # RAG triplet quality evaluator (groundedness, precision)
+│   ├── ingest.py         # PDF text extraction & chunking logic
+│   ├── main.py           # FastAPI app routes & endpoint handlers
+│   ├── models.py         # Pydantic request & response schemas
+│   └── rag.py            # FAISS store, hybrid retrieval, re-ranking, & Gemini LLM pipeline
 ├── frontend/
-│   └── src/App.jsx      # upload + query UI
-├── requirements.txt
-├── .env.example
-└── README.md
+│   ├── src/              # React components & UI logic
+│   ├── Dockerfile        # Frontend container specification
+│   ├── package.json      # Node dependencies
+│   └── vite.config.js    # Vite configuration
+├── data/                 # Directory for PDF uploads and index storage
+├── Dockerfile            # Backend container specification
+├── docker-compose.yml    # Docker orchestration setup
+├── requirements.txt      # Python dependencies
+├── .env.example          # Sample environment file
+└── README.md             # Project documentation
 ```
 
-## Extending it (good "what would you add next" answers for interviews)
+---
 
-- **Hybrid search:** add BM25 keyword scoring alongside FAISS similarity and combine scores
-  (`rank_bm25` package is a quick way in).
-- **Re-ranking:** after top-k retrieval, re-score candidates with a cross-encoder
-  (`cross-encoder/ms-marco-MiniLM-L-6-v2` from sentence-transformers) before sending to the LLM.
-- **Multi-document support:** the current index is per-session; persist per-document indices and
-  let users query across a whole library.
-- **Agentic extension:** wrap the retrieval step as a "tool" an LLM agent can choose to call
-  (vs. always retrieving) — this is a natural bridge project if a JD asks about agentic AI.
+## License
 
-## Deploying
-
-The Flask/malware-detection project on your resume was deployed on Render — this FastAPI backend
-deploys the same way (Render "Web Service", build command `pip install -r requirements.txt`, start
-command `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`). Frontend deploys as a Render
-"Static Site" after `npm run build`.
+MIT License
