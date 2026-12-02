@@ -280,34 +280,47 @@ def answer_question(store: VectorStore, question: str, history: list = None):
 
 def answer_all_documents(stores: Dict[str, VectorStore], question: str, history: list = None):
     """
-    Search across ALL uploaded vector stores, combine candidates, rerank,
-    and generate a single grounded answer citing multiple documents.
+    Search across ALL uploaded vector stores, ensure document diversity in candidate selection,
+    re-rank candidates, and generate a multi-document answer citing all relevant sources.
     """
     if not stores:
         return "No documents uploaded yet.", 0.0, True, []
 
-    all_candidates = []
+    doc_candidates: Dict[str, List[Tuple[Chunk, float]]] = {}
     max_sim = 0.0
 
-    for store in stores.values():
+    # 1. Search top candidates FROM EACH STORE independently
+    for doc_id, store in stores.items():
         faiss_hits = store._faiss_search(question, top_k=1)
         if faiss_hits:
             max_sim = max(max_sim, faiss_hits[0][1])
+        
         cands = store.search(question, top_k=settings.retrieval_top_k)
-        all_candidates.extend(cands)
+        if cands:
+            # Re-rank within this document to get its best 2-3 chunks
+            try:
+                doc_reranked = rerank(question, cands, top_k=3)
+            except Exception:
+                doc_reranked = cands[:3]
+            doc_candidates[doc_id] = doc_reranked
 
-    if not all_candidates:
+    if not doc_candidates:
         return "I couldn't find any relevant content across the uploaded documents.", 0.0, True, []
 
-    # Re-rank aggregated candidates across all documents
+    # 2. Flatten document-diverse candidates
+    diverse_candidates: List[Tuple[Chunk, float]] = []
+    for cands_list in doc_candidates.values():
+        diverse_candidates.extend(cands_list)
+
+    # 3. Global re-ranking over diverse candidates (up to top 8 total)
     ce_top_score = None
     try:
-        reranked = rerank(question, all_candidates, top_k=settings.top_k)
+        reranked = rerank(question, diverse_candidates, top_k=min(8, len(diverse_candidates)))
         if reranked:
             ce_top_score = reranked[0][1]
     except Exception:
-        all_candidates.sort(key=lambda x: x[1], reverse=True)
-        reranked = all_candidates[:settings.top_k]
+        diverse_candidates.sort(key=lambda x: x[1], reverse=True)
+        reranked = diverse_candidates[:min(8, len(diverse_candidates))]
 
     norm_confidence = _normalize_confidence(max_sim, ce_top_score)
 
@@ -326,7 +339,14 @@ def answer_all_documents(stores: Dict[str, VectorStore], question: str, history:
         ]
         return fallback, norm_confidence, True, citations
 
-    answer = generate_answer(question, reranked, history)
+    # 4. Multi-document prompt hint
+    multi_doc_hint = (
+        "\n\n[SYSTEM INSTRUCTION FOR MULTI-DOCUMENT QUERY: The excerpts above come from MULTIPLE uploaded documents. "
+        "Summarize the answer by referencing facts from EACH document present in the context. "
+        "Explicitly mention the filename or document for each finding.]"
+    )
+    answer = generate_answer(question + multi_doc_hint, reranked, history)
+
     citations = [
         {
             "page": c.page, "snippet": c.text[:200],
@@ -336,4 +356,5 @@ def answer_all_documents(stores: Dict[str, VectorStore], question: str, history:
         for c, _s in reranked
     ]
     return answer, norm_confidence, False, citations
+
 

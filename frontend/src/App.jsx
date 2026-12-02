@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 
-const API = 'http://localhost:8000'
+const API = import.meta.env.VITE_API_URL || '/api'
 
 function ConfidenceGauge({ value }) {
   const pct = Math.round(value * 100)

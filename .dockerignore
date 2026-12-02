@@ -1,0 +1,11 @@
+venv/
+backend/venv/
+__pycache__/
+*.pyc
+.env
+data/
+frontend/node_modules/
+frontend/dist/
+.git/
+*.pdf
+*.json

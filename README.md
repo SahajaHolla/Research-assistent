@@ -61,17 +61,17 @@ An end-to-end Retrieval-Augmented Generation (RAG) system built with **FastAPI**
 - **Cross-Encoder Re-Ranking**: Re-scores and filters top candidates using `cross-encoder/ms-marco-MiniLM-L-6-v2` to prioritize exact contextual relevance before calling the LLM.
 - **Confidence-Based Fallback**: Computes normalized retrieval confidence scores. Queries below the configurable threshold (`CONFIDENCE_THRESHOLD=0.35`) bypass LLM generation and return a clear fallback message, preventing hallucinations on out-of-scope questions.
 - **Google Gemini Integration**: Powered by the official `google-genai` SDK using high-efficiency models such as `gemini-3.5-flash-lite` or `gemini-3.7-flash`.
-- **Multi-Document Search**: Supports querying individual PDFs (`/query`) or searching across your entire library of uploaded papers simultaneously (`/query-all`).
-- **Multi-Turn Chat Agent**: Interactive agent endpoint (`/chat`) that maintains conversation history while leveraging document retrieval tools.
-- **Automated RAG Benchmarking**: Built-in evaluation framework (`/benchmark` and `evaluator.py`) measuring **Groundedness**, **Answer Relevance**, and **Context Precision**.
+- **Multi-Document Search**: Supports querying individual PDFs or searching across your entire library of uploaded papers simultaneously (`document_id: null`) with document-diverse candidate selection.
+- **Multi-Turn Chat & Agentic RAG**: Interactive `/chat` endpoint with conversation history, plus `/agent-query` powered by Gemini function calling (`search_document`, `search_all_documents`, `list_documents`).
+- **Automated RAG Benchmarking**: Built-in evaluation framework (`/benchmark` and `evaluator.py`) measuring **Faithfulness**, **Answer Relevance**, and **Context Precision**.
 
 ---
 
 ## Tech Stack
 
-- **Backend**: Python 3.10+, FastAPI, Uvicorn, PyPDF, FAISS-CPU, rank-bm25, Sentence-Transformers, `google-genai`, Pydantic
-- **Frontend**: React, Vite, TailwindCSS
-- **Deployment**: Docker & Docker Compose support
+- **Backend**: Python 3.12, FastAPI, Uvicorn, PyPDF, FAISS-CPU, rank-bm25, Sentence-Transformers, `google-genai`, Pydantic
+- **Frontend**: React, Vite, Custom Dark Glassmorphism CSS, Nginx (production reverse proxy)
+- **Deployment & Orchestration**: Docker, Docker Compose, AWS (ECR, EC2), Kubernetes (`Deployment`, `Service`, `ConfigMap`, `Secret`, `PersistentVolumeClaim`)
 
 ---
 
@@ -134,10 +134,44 @@ Open your browser at `http://localhost:5173`.
 
 ### Running with Docker Compose
 
-Alternatively, start both backend and frontend using Docker:
+Start both backend and frontend (with Nginx `/api/` reverse proxy and persistent `./data` volume) using Docker Compose:
 
 ```bash
-docker-compose up --build
+docker compose up --build
+```
+
+Open your browser at `http://localhost:5173`.
+
+---
+
+### Deploying on AWS (ECR + EC2) & Kubernetes
+
+1. **Build & Push Docker Images to Amazon ECR**:
+```bash
+aws ecr get-login-password --region <AWS_REGION> | docker login --username AWS --password-stdin <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com
+
+docker build -t rpa-backend .
+docker tag rpa-backend:latest <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/rpa-backend:latest
+docker push <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/rpa-backend:latest
+
+docker build -t rpa-frontend ./frontend
+docker tag rpa-frontend:latest <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/rpa-frontend:latest
+docker push <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/rpa-frontend:latest
+```
+
+2. **Deploy to Kubernetes (e.g., k3s on EC2 or EKS)**:
+Update the ECR image URIs in `k8s/backend.yaml` and `k8s/frontend.yaml`, create the secret with your Gemini key, and apply all manifests:
+```bash
+kubectl create secret generic rpa-secrets \
+  --from-literal=GEMINI_API_KEY="your_actual_gemini_api_key" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl apply -f k8s/configmap.yaml
+kubectl apply -f k8s/pvc.yaml
+kubectl apply -f k8s/backend.yaml
+kubectl apply -f k8s/frontend.yaml
+
+kubectl get pods,svc
 ```
 
 ---
@@ -147,11 +181,12 @@ docker-compose up --build
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
 | `/upload` | `POST` | Upload a PDF document and build FAISS + BM25 indices |
-| `/query` | `POST` | Query a specific document with grounded answer & page citations |
-| `/query-all` | `POST` | Query across all uploaded documents in the library |
-| `/chat` | `POST` | Multi-turn conversational endpoint with RAG context |
+| `/query` | `POST` | Single-turn query (`document_id` optional; `null` queries all documents) |
+| `/chat` | `POST` | Multi-turn conversational RAG (`document_id` optional; `null` queries all) |
+| `/agent-query` | `POST` | Autonomous Agentic RAG loop using Gemini function calling tools |
 | `/documents` | `GET` | List all uploaded documents and their metadata |
-| `/benchmark` | `POST` | Run automated RAG quality evaluation on test triplets |
+| `/documents/{document_id}` | `DELETE` | Delete a document and its FAISS/BM25 indices from memory and disk |
+| `/benchmark` | `POST` | Run automated LLM-as-a-Judge RAG evaluation (`faithfulness`, `relevance`, `precision`) |
 | `/health` | `GET` | Health check endpoint |
 
 ---
@@ -161,23 +196,30 @@ docker-compose up --build
 ```
 research-paper-assistant/
 ├── backend/
-│   ├── agent.py          # Multi-turn chat agent runner
+│   ├── agent.py          # Autonomous Agentic RAG runner (Gemini function calling)
 │   ├── benchmark.py      # Batch benchmarking CLI & runner
 │   ├── bm25_store.py     # BM25 sparse keyword search index
 │   ├── config.py         # Settings & environment configuration
-│   ├── evaluator.py      # RAG triplet quality evaluator (groundedness, precision)
-│   ├── ingest.py         # PDF text extraction & chunking logic
-│   ├── main.py           # FastAPI app routes & endpoint handlers
+│   ├── evaluator.py      # RAG triplet quality evaluator (faithfulness, relevance, precision)
+│   ├── ingest.py         # PDF text extraction & sliding-window chunking
+│   ├── main.py           # FastAPI app routes & startup index loader
 │   ├── models.py         # Pydantic request & response schemas
-│   └── rag.py            # FAISS store, hybrid retrieval, re-ranking, & Gemini LLM pipeline
+│   └── rag.py            # FAISS store, hybrid RRF, cross-encoder re-ranking, Gemini generation
 ├── frontend/
-│   ├── src/              # React components & UI logic
-│   ├── Dockerfile        # Frontend container specification
+│   ├── src/              # React components & glassmorphism CSS
+│   ├── Dockerfile        # Multi-stage Vite + Nginx container build
+│   ├── nginx.conf        # Nginx reverse proxy (/api -> backend:8000)
 │   ├── package.json      # Node dependencies
-│   └── vite.config.js    # Vite configuration
+│   └── vite.config.js    # Vite dev server & /api proxy configuration
+├── k8s/
+│   ├── configmap.yaml    # RAG hyperparameters & model configuration
+│   ├── secret.yaml       # Secret template for GEMINI_API_KEY
+│   ├── pvc.yaml          # PersistentVolumeClaim for PDFs & FAISS/BM25 indices
+│   ├── backend.yaml      # FastAPI Deployment (with /health probes) & ClusterIP Service
+│   └── frontend.yaml     # Nginx/React Deployment & NodePort Service (30080)
 ├── data/                 # Directory for PDF uploads and index storage
-├── Dockerfile            # Backend container specification
-├── docker-compose.yml    # Docker orchestration setup
+├── Dockerfile            # Backend FastAPI container specification
+├── docker-compose.yml    # Local multi-container orchestration
 ├── requirements.txt      # Python dependencies
 ├── .env.example          # Sample environment file
 └── README.md             # Project documentation

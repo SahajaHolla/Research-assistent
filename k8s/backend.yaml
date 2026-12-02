@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rpa-backend
+  labels:
+    app: research-paper-assistant
+    component: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: research-paper-assistant
+      component: backend
+  template:
+    metadata:
+      labels:
+        app: research-paper-assistant
+        component: backend
+    spec:
+      containers:
+        - name: backend
+          # Replace <AWS_ACCOUNT_ID> and <AWS_REGION> with your Amazon ECR image URI
+          image: <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/rpa-backend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: rpa-config
+            - secretRef:
+                name: rpa-secrets
+          volumeMounts:
+            - name: data-storage
+              mountPath: /app/data
+          resources:
+            requests:
+              memory: "1Gi"
+              cpu: "500m"
+            limits:
+              memory: "3Gi"
+              cpu: "1500m"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 20
+      volumes:
+        - name: data-storage
+          persistentVolumeClaim:
+            claimName: rpa-data-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  labels:
+    app: research-paper-assistant
+    component: backend
+spec:
+  type: ClusterIP
+  selector:
+    app: research-paper-assistant
+    component: backend
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000

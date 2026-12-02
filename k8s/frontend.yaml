@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rpa-frontend
+  labels:
+    app: research-paper-assistant
+    component: frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: research-paper-assistant
+      component: frontend
+  template:
+    metadata:
+      labels:
+        app: research-paper-assistant
+        component: frontend
+    spec:
+      containers:
+        - name: frontend
+          # Replace <AWS_ACCOUNT_ID> and <AWS_REGION> with your Amazon ECR image URI
+          image: <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/rpa-frontend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "100m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  labels:
+    app: research-paper-assistant
+    component: frontend
+spec:
+  type: NodePort
+  selector:
+    app: research-paper-assistant
+    component: frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+      nodePort: 30080
